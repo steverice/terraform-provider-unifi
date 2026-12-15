@@ -603,8 +603,24 @@ func resourceDeviceRead(ctx context.Context, d *schema.ResourceData, meta interf
 
 	resp, err := c.GetDevice(ctx, site, id)
 	if errors.Is(err, unifi.ErrNotFound) {
-		d.SetId("")
-		return nil
+		// UniFi Network 11 re-keyed devices with UUIDs, so state written before
+		// the migration holds an ID the controller no longer knows. The MAC is
+		// stable: find the device by it and adopt its current ID instead of
+		// dropping it from state (which would plan a create).
+		mac, _ := d.Get("mac").(string)
+		if mac == "" {
+			d.SetId("")
+			return nil
+		}
+		resp, err = c.GetDeviceByMAC(ctx, site, mac)
+		if errors.Is(err, unifi.ErrNotFound) {
+			d.SetId("")
+			return nil
+		}
+		if err != nil {
+			return diag.FromErr(err)
+		}
+		d.SetId(resp.ID)
 	}
 	if err != nil {
 		return diag.FromErr(err)
