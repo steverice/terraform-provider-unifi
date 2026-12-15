@@ -4,11 +4,10 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"strconv"
+	"regexp"
 
 	"github.com/filipowm/go-unifi/unifi"
 	"github.com/filipowm/go-unifi/unifi/features"
-	"github.com/hashicorp/terraform-plugin-framework-validators/int32validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -84,11 +83,11 @@ func mergedTargetAttributes(additional map[string]schema.Attribute) map[string]s
 				listvalidator.SizeAtLeast(1),
 			},
 		},
-		"port": schema.Int32Attribute{
-			MarkdownDescription: "Source port.",
+		"port": schema.StringAttribute{
+			MarkdownDescription: "Port, port range, or comma-separated list of ports and ranges, e.g. `443`, `1935-1937` or `319-320,6000-7011`.",
 			Optional:            true,
-			Validators: []validator.Int32{
-				int32validator.Between(1, 65535),
+			Validators: []validator.String{
+				stringvalidator.RegexMatches(regexp.MustCompile(`^[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*$`), "must be a port, a range like 1935-1937, or a comma-separated list of them"),
 			},
 		},
 		"port_group_id": schema.StringAttribute{
@@ -111,7 +110,7 @@ type FirewallPolicyTargetModel struct {
 	MatchOppositeNetworks types.Bool   `tfsdk:"match_opposite_networks"`
 	MatchOppositePorts    types.Bool   `tfsdk:"match_opposite_ports"`
 	NetworkIDs            types.List   `tfsdk:"network_ids"`
-	Port                  types.Int32  `tfsdk:"port"`
+	Port                  types.String `tfsdk:"port"`
 	PortGroupID           types.String `tfsdk:"port_group_id"`
 	ZoneID                types.String `tfsdk:"zone_id"`
 }
@@ -124,7 +123,7 @@ func (m *FirewallPolicyTargetModel) AttributeTypes() map[string]attr.Type {
 		"match_opposite_networks": types.BoolType,
 		"match_opposite_ports":    types.BoolType,
 		"network_ids":             types.ListType{ElemType: types.StringType},
-		"port":                    types.Int32Type,
+		"port":                    types.StringType,
 		"port_group_id":           types.StringType,
 		"zone_id":                 types.StringType,
 	}
@@ -132,18 +131,8 @@ func (m *FirewallPolicyTargetModel) AttributeTypes() map[string]attr.Type {
 
 func NewFirewallPolicyTargetModel(ctx context.Context, ipGroupID string, ips, networkIDs []string, matchOppositeIPs, matchOppositeNetworks, matchOppositePorts bool, port, portGroupID, zoneID string) *FirewallPolicyTargetModel {
 	diags := diag.Diagnostics{}
-	// go-unifi v1.9 models `port` as a string, because the controller API
-	// accepts port ranges and comma-separated lists (`8000-8010,9443`). The
-	// schema attribute is (still) an Int32, so parse single-port values and
-	// surface anything non-numeric (a UI-configured range) as null — the
-	// schema cannot represent it. Widening the attribute to a string type
-	// to fully support ranges is a separate, practitioner-visible change.
-	portNum := 0
-	if port != "" {
-		if parsed, err := strconv.Atoi(port); err == nil {
-			portNum = parsed
-		}
-	}
+	// `port` is a string, like go-unifi's model and the controller API, so
+	// ranges and comma-separated lists (`8000-8010,9443`) round-trip intact.
 	m := &FirewallPolicyTargetModel{
 		IPGroupID:             ut.StringOrNull(ipGroupID),
 		IPs:                   types.ListNull(types.StringType),
@@ -151,7 +140,7 @@ func NewFirewallPolicyTargetModel(ctx context.Context, ipGroupID string, ips, ne
 		MatchOppositeNetworks: types.BoolValue(matchOppositeNetworks),
 		MatchOppositePorts:    types.BoolValue(matchOppositePorts),
 		NetworkIDs:            types.ListNull(types.StringType),
-		Port:                  ut.Int32OrNull(portNum),
+		Port:                  ut.StringOrNull(port),
 		PortGroupID:           ut.StringOrNull(portGroupID),
 		ZoneID:                types.StringValue(zoneID),
 	}
@@ -325,7 +314,7 @@ func (m *FirewallZonePolicyModel) AsUnifiModel(ctx context.Context) (interface{}
 
 		if ut.IsDefined(source.Port) {
 			unifiSource.PortMatchingType = "SPECIFIC"
-			unifiSource.Port = strconv.Itoa(int(source.Port.ValueInt32()))
+			unifiSource.Port = source.Port.ValueString()
 		}
 
 		if len(source.ClientMACs.Elements()) > 0 {
@@ -378,7 +367,7 @@ func (m *FirewallZonePolicyModel) AsUnifiModel(ctx context.Context) (interface{}
 
 		if ut.IsDefined(destination.Port) {
 			unifiDestination.PortMatchingType = "SPECIFIC"
-			unifiDestination.Port = strconv.Itoa(int(destination.Port.ValueInt32()))
+			unifiDestination.Port = destination.Port.ValueString()
 		}
 
 		if len(destination.AppCategoryIDs.Elements()) > 0 {

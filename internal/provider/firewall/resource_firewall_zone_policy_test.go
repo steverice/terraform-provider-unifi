@@ -33,11 +33,10 @@ func TestFirewallZonePolicyIndexReadOnly(t *testing.T) {
 	assert.Nil(t, indexAttr.Default, "`index` must not declare a Default; a default suppresses unknown-marking on update and reintroduces issue #122")
 }
 
-func TestNewFirewallPolicyTargetModelPortParsing(t *testing.T) {
-	t.Run("NumericPortParses", func(t *testing.T) {
+func TestNewFirewallPolicyTargetModelPort(t *testing.T) {
+	t.Run("SinglePortRoundTrips", func(t *testing.T) {
 		m := NewFirewallPolicyTargetModel(t.Context(), "", nil, nil, false, false, false, "8443", "", "zone1")
-		assert.False(t, m.Port.IsNull())
-		assert.Equal(t, int32(8443), m.Port.ValueInt32())
+		assert.Equal(t, "8443", m.Port.ValueString())
 	})
 
 	t.Run("EmptyPortIsNull", func(t *testing.T) {
@@ -45,10 +44,12 @@ func TestNewFirewallPolicyTargetModelPortParsing(t *testing.T) {
 		assert.True(t, m.Port.IsNull())
 	})
 
-	t.Run("RangeValueIsNull", func(t *testing.T) {
-		// The controller accepts ranges/lists ("8000-8010,9443") but the
-		// schema attribute is an Int32 — unrepresentable values read as null.
-		m := NewFirewallPolicyTargetModel(t.Context(), "", nil, nil, false, false, false, "8000-8010", "", "zone1")
-		assert.True(t, m.Port.IsNull())
+	t.Run("RangesAndListsRoundTrip", func(t *testing.T) {
+		// UniFi Network 11 policies migrated from legacy rules use ranges and
+		// lists; they must read back exactly so imports plan clean.
+		for _, port := range []string{"1935-1937", "319-320,6000-7011,49152-65535"} {
+			m := NewFirewallPolicyTargetModel(t.Context(), "", nil, nil, false, false, false, port, "", "zone1")
+			assert.Equal(t, port, m.Port.ValueString())
+		}
 	})
 }
