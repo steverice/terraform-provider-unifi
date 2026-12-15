@@ -334,6 +334,11 @@ func resourceUserRead(ctx context.Context, d *schema.ResourceData, meta interfac
 
 	resp.IP = macResp.IP
 
+	resp.NetworkID, err = canonicalNetworkID(ctx, c, site, resp.NetworkID)
+	if err != nil {
+		return diag.FromErr(err)
+	}
+
 	return resourceUserSetResourceData(resp, d, site)
 }
 
