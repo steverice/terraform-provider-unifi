@@ -505,6 +505,15 @@ func resourceDeviceUpdate(ctx context.Context, d *schema.ResourceData, meta inte
 	req.ID = d.Id()
 	req.SiteID = site
 
+	// Ports whose user-set fields changed hash to new set elements, so the
+	// planned element has no value for the controller-populated VLAN fields;
+	// carry them over from the port's prior state rather than send them empty.
+	if prior, _ := d.GetChange("port_override"); prior != nil {
+		if priorSet, ok := prior.(*schema.Set); ok {
+			carryComputedPortFields(req.PortOverrides, priorSet)
+		}
+	}
+
 	// Radio table and Etherlighting are controller-side structures managed
 	// with patch semantics: fetch the device's current config once and overlay
 	// only the declared fields, so undeclared bands/fields keep their
@@ -693,18 +702,29 @@ func radioSetHash(v interface{}) int {
 	return schema.HashString(name)
 }
 
-// portOverrideSetHash keys the `port_override` set by port `number` only, so the
-// controller echoing/auto-populating per-port fields (e.g. setting_preference or
-// a native VLAN) on an entry the user didn't declare them on does not change the
-// element's set identity and churn the set. Together with the Optional+Computed
-// VLAN attributes, an undeclared field reads back the controller value without a
-// perpetual add/remove diff. `number` is Required and unique per port
-// (setToPortOverrides already dedupes by PortIDX), so it is a sound stable key.
-// Mirrors the radioSetHash precedent.
+// portOverrideSetHash keys a `port_override` element by its port `number` plus
+// the fields only the user sets (`name`, `port_profile_id`, `op_mode`,
+// `poe_mode`, `aggregate_num_ports`). The SDK diffs set elements by hash, so a
+// field left out of the hash is invisible to plan: keyed by `number` alone,
+// renaming a port or moving it to another profile planned "No changes". The
+// Optional+Computed VLAN attributes (`native_networkconf_id`,
+// `tagged_vlan_mgmt`, `forward`, `excluded_network_ids`) stay out of the hash,
+// so the controller echoing or auto-populating them on a port still doesn't
+// churn the set.
 func portOverrideSetHash(v interface{}) int {
 	m, _ := v.(map[string]interface{})
 	number, _ := m["number"].(int)
-	return schema.HashInt(number)
+	name, _ := m["name"].(string)
+	profile, _ := m["port_profile_id"].(string)
+	opMode, _ := m["op_mode"].(string)
+	if opMode == "" {
+		// The schema defaults `op_mode` to "switch" but the controller omits
+		// it on a plain switch port, so state reads it back empty.
+		opMode = "switch"
+	}
+	poeMode, _ := m["poe_mode"].(string)
+	aggregate, _ := m["aggregate_num_ports"].(int)
+	return schema.HashString(fmt.Sprintf("%d|%s|%s|%s|%s|%d", number, name, profile, opMode, poeMode, aggregate))
 }
 
 // radiosFromDevice returns radio state for only the bands the user manages
@@ -825,6 +845,45 @@ func setToPortOverrides(set *schema.Set) ([]unifi.DevicePortOverrides, error) {
 		pos = append(pos, item)
 	}
 	return pos, nil
+}
+
+// carryComputedPortFields fills each port override's controller-populated
+// VLAN fields (`native_networkconf_id`, `tagged_vlan_mgmt`, `forward`,
+// `voice_networkconf_id`, `setting_preference`, `excluded_network_ids`) that
+// the config leaves unset from the same port's prior state. These attributes
+// are Optional+Computed: unset means "keep the controller's value". The device
+// PUT replaces `port_overrides` wholesale, so sending them empty would clear
+// them on every port whose name or profile changed.
+func carryComputedPortFields(pos []unifi.DevicePortOverrides, prior *schema.Set) {
+	byPort := map[int]map[string]interface{}{}
+	for _, raw := range prior.List() {
+		m, _ := raw.(map[string]interface{})
+		number, _ := m["number"].(int)
+		byPort[number] = m
+	}
+	for i := range pos {
+		m, ok := byPort[pos[i].PortIDX]
+		if !ok {
+			continue
+		}
+		fill := func(dst *string, key string) {
+			if *dst == "" {
+				*dst, _ = m[key].(string)
+			}
+		}
+		fill(&pos[i].NATiveNetworkID, "native_networkconf_id")
+		fill(&pos[i].TaggedVLANMgmt, "tagged_vlan_mgmt")
+		fill(&pos[i].Forward, "forward")
+		fill(&pos[i].VoiceNetworkID, "voice_networkconf_id")
+		fill(&pos[i].SettingPreference, "setting_preference")
+		if len(pos[i].ExcludedNetworkIDs) == 0 {
+			if set, ok := m["excluded_network_ids"].(*schema.Set); ok && set.Len() > 0 {
+				if ids, err := utils.SetToStringSlice(set); err == nil {
+					pos[i].ExcludedNetworkIDs = ids
+				}
+			}
+		}
+	}
 }
 
 func setFromPortOverrides(pos []unifi.DevicePortOverrides) []map[string]interface{} {

@@ -362,3 +362,49 @@ func TestMergeEtherLighting_FromEmptyCurrent(t *testing.T) {
 		t.Errorf("unexpected merge from empty: %+v", got)
 	}
 }
+
+func TestCarryComputedPortFields(t *testing.T) {
+	prior := schema.NewSet(portOverrideSetHash, []interface{}{
+		map[string]interface{}{
+			"number": 13, "name": "FUD eth3", "forward": "all",
+			"native_networkconf_id": "net-trusted", "tagged_vlan_mgmt": "auto",
+			"excluded_network_ids": schema.NewSet(schema.HashString, []interface{}{"net-guest"}),
+		},
+	})
+	pos := []unifi.DevicePortOverrides{
+		{PortIDX: 13, Name: "FUD eth3 (renamed)"},
+		{PortIDX: 14, Name: "new port"},
+		{PortIDX: 13, Name: "explicit", Forward: "native"},
+	}
+	carryComputedPortFields(pos, prior)
+
+	if pos[0].Forward != "all" || pos[0].NATiveNetworkID != "net-trusted" || pos[0].TaggedVLANMgmt != "auto" {
+		t.Fatalf("renamed port lost its controller VLAN fields: %+v", pos[0])
+	}
+	if len(pos[0].ExcludedNetworkIDs) != 1 || pos[0].ExcludedNetworkIDs[0] != "net-guest" {
+		t.Fatalf("excluded_network_ids not carried: %+v", pos[0].ExcludedNetworkIDs)
+	}
+	if pos[1].Forward != "" || pos[1].NATiveNetworkID != "" {
+		t.Fatalf("a port with no prior state must not gain fields: %+v", pos[1])
+	}
+	if pos[2].Forward != "native" {
+		t.Fatalf("an explicitly set field must win over prior state: %+v", pos[2])
+	}
+}
+
+func TestPortOverrideSetHashSeesUserFields(t *testing.T) {
+	base := map[string]interface{}{"number": 3, "name": "Xbox", "port_profile_id": "p1"}
+	renamed := map[string]interface{}{"number": 3, "name": "Xbox 2", "port_profile_id": "p1"}
+	reprofiled := map[string]interface{}{"number": 3, "name": "Xbox", "port_profile_id": "p2"}
+	echoed := map[string]interface{}{"number": 3, "name": "Xbox", "port_profile_id": "p1", "forward": "all", "native_networkconf_id": "n"}
+	if portOverrideSetHash(base) == portOverrideSetHash(renamed) || portOverrideSetHash(base) == portOverrideSetHash(reprofiled) {
+		t.Fatal("a rename or profile change must change the element hash, or plan cannot see it")
+	}
+	defaulted := map[string]interface{}{"number": 3, "name": "Xbox", "port_profile_id": "p1", "op_mode": "switch"}
+	if portOverrideSetHash(base) != portOverrideSetHash(defaulted) {
+		t.Fatal(`config's default op_mode "switch" and the controller's omitted op_mode must hash the same`)
+	}
+	if portOverrideSetHash(base) != portOverrideSetHash(echoed) {
+		t.Fatal("controller-populated VLAN fields must not change the element hash")
+	}
+}
